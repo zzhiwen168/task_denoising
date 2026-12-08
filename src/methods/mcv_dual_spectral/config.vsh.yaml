@@ -1,0 +1,65 @@
+__merge__: ../../api/comp_method.yaml
+name: "mcv_dual_spectral"
+label: "MCV Dual-Geometry Spectral"
+summary: "Self-calibrated dual-geometry polynomial spectral filter and low-rank Softmax-Poisson denoiser selected via symmetric molecular cross-validation."
+description: |
+  MCV Dual-Geometry Spectral is a strictly unsupervised, self-calibrating single-cell
+  denoising method that resolves the geometry tradeoff between Poisson deviance and
+  variance-stabilized MSE without any per-dataset manual tuning.
+
+  Using an internal symmetric 50/50 binomial molecular cross-validation split (Batson et al., 2019)
+  strictly within the input training count matrix, the method fits:
+  1. A Poisson-optimal head combining a non-negative polynomial spectral filter over adaptive
+     alpha-decaying Markov diffusion operators in linear probability space with a row-chunked
+     low-rank Softmax-Poisson factorization minimizing exact multinomial NLL.
+  2. An MSE-optimal head combining polynomial spectral filters over adaptive Laplacian (decay=1)
+     and Gaussian (decay=2) Markov graphs in variance-stabilized (sqrt / log1p-CP10K) spaces.
+  3. A dynamic-range-normalized 50/50 Pareto fusion (arithmetic and soft-geometric) between the
+     two heads selected strictly on held-out MCV molecules, followed by refitting on full counts
+     while preserving total training count scale.
+references:
+  bibtex: |
+    @misc{mcv_dual_spectral_2026,
+      title = {sc-openbench: Dual-Geometry Molecular Cross-Validation Spectral Denoising for Single-Cell RNA-seq},
+      author = {Zhang, Zhiwen},
+      year = {2026},
+      howpublished = {\url{https://github.com/zzhiwen168/sc-openbench}}
+    }
+links:
+  documentation: https://github.com/zzhiwen168/sc-openbench#readme
+  repository: https://github.com/zzhiwen168/sc-openbench
+info:
+  preferred_normalization: counts
+arguments:
+  - name: "--mcv_split_p"
+    type: double
+    default: 0.5
+    description: Binomial molecular cross-validation retention probability (default 0.5 symmetric MCV).
+  - name: "--max_t"
+    type: integer
+    default: 5
+    description: Maximum Markov diffusion polynomial degree.
+  - name: "--lr_rank"
+    type: integer
+    default: 32
+    description: Latent rank for the Low-Rank Softmax-Poisson component.
+  - name: "--seed"
+    type: integer
+    default: 0
+    description: Random seed for deterministic MCV split, SVD, and PyTorch optimization.
+resources:
+  - type: python_script
+    path: script.py
+engines:
+  - type: docker
+    image: openproblems/base_pytorch_nvidia:1
+    setup:
+      - type: python
+        packages:
+          - scikit-learn
+          - scipy
+runners:
+  - type: executable
+  - type: nextflow
+    directives:
+      label: [midtime, highmem, midcpu, gpu]
