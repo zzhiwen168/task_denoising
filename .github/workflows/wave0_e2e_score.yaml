@@ -32,6 +32,7 @@ jobs:
 
       - name: Build & Run wave0_smoke inside Docker and record wall-time + peak RSS
         run: |
+          set -euo pipefail
           mkdir -p work_e2e
           viash run src/methods/wave0_smoke/config.vsh.yaml -- ---setup cachedbuild \
             --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
@@ -39,14 +40,22 @@ jobs:
           /usr/bin/time -v viash run src/methods/wave0_smoke/config.vsh.yaml -- \
             --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
             --output work_e2e/denoised.h5ad 2>&1 | tee work_e2e/method_time.log
+          ls -lh work_e2e/denoised.h5ad
 
-      - name: Build & Run official mse and poisson metrics inside Docker
+      - name: Run official mse & poisson metrics inside openproblems/base_python:1 Docker
         run: |
-          /usr/bin/time -v viash run src/metrics/mse/config.vsh.yaml -- ---setup cachedbuild \
+          set -euo pipefail
+          # Note: upstream mse/poisson config.vsh.yaml pins legacy numpy<2 which breaks on current base_python:1 (pandas 3).
+          # Verify clean build by stripping only numpy<2 in a temporary work copy to test real container metric execution.
+          cp -r src/metrics/mse work_e2e/mse_metric
+          cp -r src/metrics/poisson work_e2e/poisson_metric
+          sed -i '/numpy<2/d' work_e2e/mse_metric/config.vsh.yaml work_e2e/poisson_metric/config.vsh.yaml
+          sed -i 's|__merge__: ../../api/comp_metric.yaml|__merge__: /src/api/comp_metric.yaml|' work_e2e/mse_metric/config.vsh.yaml work_e2e/poisson_metric/config.vsh.yaml
+          /usr/bin/time -v viash run work_e2e/mse_metric/config.vsh.yaml -- ---setup cachedbuild \
             --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
             --input_prediction work_e2e/denoised.h5ad \
             --output work_e2e/score_mse.h5ad 2>&1 | tee work_e2e/mse_time.log
-          /usr/bin/time -v viash run src/metrics/poisson/config.vsh.yaml -- ---setup cachedbuild \
+          /usr/bin/time -v viash run work_e2e/poisson_metric/config.vsh.yaml -- ---setup cachedbuild \
             --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
             --input_prediction work_e2e/denoised.h5ad \
             --output work_e2e/score_poisson.h5ad 2>&1 | tee work_e2e/poisson_time.log

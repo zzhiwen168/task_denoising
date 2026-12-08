@@ -17,11 +17,6 @@ resources:
 engines:
   - type: docker
     image: openproblems/base_python:1
-    setup:
-      - type: python
-        packages:
-          - scipy
-          - numpy<2
 runners:
   - type: executable
   - type: nextflow
