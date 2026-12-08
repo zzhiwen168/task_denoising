@@ -1,6 +1,7 @@
 import anndata as ad
+import numpy as np
 import scanpy as sc
-import scprep
+import scipy.sparse as sp
 import sklearn.metrics
 
 ## VIASH START
@@ -12,16 +13,21 @@ par = {
 meta = {"name": "mse"}
 ## VIASH END
 
+
+def _to_dense(x) -> np.ndarray:
+    if sp.issparse(x):
+        return x.toarray()
+    return np.asarray(x)
+
+
 print("Load data", flush=True)
 input_denoised = ad.read_h5ad(par["input_prediction"])
 input_test = ad.read_h5ad(par["input_test"])
 
 test_data = ad.AnnData(X=input_test.layers["counts"])
-denoised_data = ad.AnnData(X=input_denoised.layers["denoised"])
+denoised_data = ad.AnnData(X=np.clip(_to_dense(input_denoised.layers["denoised"]), 0.0, None))
 
 print("Normalize data", flush=True)
-
-# scaling and transformation
 target_sum = 10000
 
 sc.pp.normalize_total(test_data, target_sum=target_sum)
@@ -31,8 +37,10 @@ sc.pp.normalize_total(denoised_data, target_sum=target_sum)
 sc.pp.log1p(denoised_data)
 
 print("Compute mse value", flush=True)
-error = sklearn.metrics.mean_squared_error(
-    scprep.utils.toarray(test_data.X), scprep.utils.toarray(denoised_data.X)
+error = float(
+    sklearn.metrics.mean_squared_error(
+        _to_dense(test_data.X), _to_dense(denoised_data.X)
+    )
 )
 
 print("Store mse value", flush=True)
