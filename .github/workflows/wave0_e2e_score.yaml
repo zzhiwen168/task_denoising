@@ -1,0 +1,91 @@
+name: Wave0 E2E Viash Build-Run-Score Smoke
+
+on:
+  push:
+    branches:
+      - wave0-ci-smoke
+
+jobs:
+  e2e-build-run-score:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@v4
+
+      - name: Install Java 17 & Viash 0.9.4
+        run: |
+          java -version || true
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/viash-io/viash/releases/download/0.9.4/viash -o "$HOME/.local/bin/viash"
+          chmod +x "$HOME/.local/bin/viash"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/viash" --version
+
+      - name: Download public resources_test for task_denoising (no secrets)
+        run: |
+          mkdir -p resources_test/task_denoising/cxg_immune_cell_atlas
+          for f in train.h5ad test.h5ad denoised.h5ad score.h5ad state.yaml; do
+            curl -fsSL "https://openproblems-data.s3.us-west-2.amazonaws.com/resources_test/task_denoising/cxg_immune_cell_atlas/$f" \
+              -o "resources_test/task_denoising/cxg_immune_cell_atlas/$f"
+          done
+          ls -lh resources_test/task_denoising/cxg_immune_cell_atlas/
+
+      - name: Build & Run wave0_smoke inside Docker and record wall-time + peak RSS
+        run: |
+          mkdir -p work_e2e
+          viash run src/methods/wave0_smoke/config.vsh.yaml -- ---setup cachedbuild \
+            --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
+            --output work_e2e/denoised.h5ad
+          /usr/bin/time -v viash run src/methods/wave0_smoke/config.vsh.yaml -- \
+            --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
+            --output work_e2e/denoised.h5ad 2>&1 | tee work_e2e/method_time.log
+
+      - name: Build & Run official mse and poisson metrics inside Docker
+        run: |
+          /usr/bin/time -v viash run src/metrics/mse/config.vsh.yaml -- ---setup cachedbuild \
+            --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
+            --input_prediction work_e2e/denoised.h5ad \
+            --output work_e2e/score_mse.h5ad 2>&1 | tee work_e2e/mse_time.log
+          /usr/bin/time -v viash run src/metrics/poisson/config.vsh.yaml -- ---setup cachedbuild \
+            --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
+            --input_prediction work_e2e/denoised.h5ad \
+            --output work_e2e/score_poisson.h5ad 2>&1 | tee work_e2e/poisson_time.log
+
+      - name: Verify schema, obs/var axis order, finite metrics & archive summary
+        run: |
+          python3 -m pip install --quiet anndata numpy scipy
+          python3 - <<'PYEOF'
+          import anndata as ad, numpy as np, json, math
+
+          tr = ad.read_h5ad("resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad")
+          te = ad.read_h5ad("resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad")
+          dn = ad.read_h5ad("work_e2e/denoised.h5ad")
+          sm = ad.read_h5ad("work_e2e/score_mse.h5ad")
+          sp_ad = ad.read_h5ad("work_e2e/score_poisson.h5ad")
+
+          assert list(dn.obs_names) == list(tr.obs_names), "obs_names mismatch!"
+          assert list(dn.var_names) == list(tr.var_names), "var_names mismatch!"
+          assert "denoised" in dn.layers, "missing denoised layer!"
+          assert dn.uns["dataset_id"] == tr.uns["dataset_id"], "dataset_id mismatch!"
+          assert dn.uns["method_id"] == "wave0_smoke", "method_id mismatch!"
+          assert np.all(np.isfinite(dn.layers["denoised"])), "non-finite denoised values!"
+
+          mse_val = float(np.asarray(sm.uns["metric_values"]).ravel()[0])
+          pois_val = float(np.asarray(sp_ad.uns["metric_values"]).ravel()[0])
+          assert math.isfinite(mse_val) and math.isfinite(pois_val), "non-finite metric!"
+
+          # Also compute true Poisson NLL for dual-accounting audit
+          y_true = te.layers["counts"].toarray() if hasattr(te.layers["counts"], "toarray") else np.asarray(te.layers["counts"])
+          mu = np.asarray(dn.layers["denoised"], dtype=np.float64) * (y_true.sum() / te.uns["train_sum"])
+          true_pois = float(np.mean(mu - y_true * np.log(mu + 1e-6)))
+
+          summary = {
+            "dataset_id": str(tr.uns["dataset_id"]),
+            "shape": list(dn.shape),
+            "axis_order_exact": True,
+            "official_mse": round(mse_val, 6),
+            "official_v2_poisson_raw": round(pois_val, 6),
+            "true_poisson_nll": round(true_pois, 6),
+          }
+          print("WAVE0_E2E_SUMMARY:", json.dumps(summary, indent=2))
+          PYEOF

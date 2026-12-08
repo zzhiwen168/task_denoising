@@ -1,0 +1,29 @@
+__merge__: ../../api/comp_method.yaml
+name: "wave0_smoke"
+label: "Wave0 Smoke Shrinkage"
+summary: "Minimal Wave-0 CI validation component applying global mean-shrinkage smoothing to count matrices."
+description: |
+  Minimal self-contained Wave-0 end-to-end CI verification component for validating
+  Viash Docker container builds, AnnData schema compliance, axis order preservation,
+  and official metric scoring without external credentials.
+links:
+  documentation: https://github.com/zzhiwen168/task_denoising
+  repository: https://github.com/zzhiwen168/task_denoising
+info:
+  preferred_normalization: counts
+resources:
+  - type: python_script
+    path: script.py
+engines:
+  - type: docker
+    image: openproblems/base_python:1
+    setup:
+      - type: python
+        packages:
+          - scipy
+          - numpy<2
+runners:
+  - type: executable
+  - type: nextflow
+    directives:
+      label: [lowtime, lowmem, lowcpu]
