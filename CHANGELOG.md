@@ -4,6 +4,8 @@
 
 * Add new method: CellMapper (PR #31)
 
+* Add new method: MCV Dual-Geometry Spectral (`mcv_dual_spectral`)
+
 ## MINOR CHANGES
 
 * Update the Viash version to 0.9.4 (PR #32)
