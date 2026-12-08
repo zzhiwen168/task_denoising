@@ -1,6 +1,6 @@
 import anndata as ad
-import scprep
 import numpy as np
+import scipy.sparse as sp
 
 ## VIASH START
 par = {
@@ -13,12 +13,19 @@ meta = {
 }
 ## VIASH END
 
+
+def _to_dense(x) -> np.ndarray:
+    if sp.issparse(x):
+        return x.toarray()
+    return np.asarray(x)
+
+
 print("Load Data", flush=True)
 input_denoised = ad.read_h5ad(par['input_prediction'])
 input_test = ad.read_h5ad(par['input_test'])
 
-test_data = scprep.utils.toarray(input_test.layers["counts"])
-denoised_data = scprep.utils.toarray(input_denoised.layers["denoised"])
+test_data = _to_dense(input_test.layers["counts"]).astype(np.float64)
+denoised_data = np.clip(_to_dense(input_denoised.layers["denoised"]).astype(np.float64), 0.0, None)
 
 print("Compute metric value", flush=True)
 # scaling
@@ -29,9 +36,9 @@ denoised_data = denoised_data * target_sum / initial_sum
 # from molecular_cross_validation.mcv_sweep import poisson_nll_loss
 # copied from: https://github.com/czbiohub/molecular-cross-validation/blob/master/src/molecular_cross_validation/mcv_sweep.py
 def poisson_nll_loss(y_pred: np.ndarray, y_true: np.ndarray) -> float:
-    return (y_pred - y_true * np.log(y_pred + 1e-6)).mean()
+    return float((y_pred - y_true * np.log(y_pred + 1e-6)).mean())
 
-error = poisson_nll_loss(test_data, denoised_data)
+error = poisson_nll_loss(denoised_data, test_data)
 
 print("Store poisson value", flush=True)
 output = ad.AnnData(

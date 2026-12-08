@@ -17,16 +17,14 @@ info:
 resources:
   - type: python_script
     path: script.py
+test_resources:
+  - type: python_script
+    path: test_poisson_directionality.py
 engines:
   - type: docker
     image: openproblems/base_python:1
-    setup:
-      - type: python
-        pypi: 
-          - scprep
-          - numpy<2
 runners:
   - type: executable
   - type: nextflow
-    directives: 
+    directives:
       label: [midtime, highmem, midcpu]
