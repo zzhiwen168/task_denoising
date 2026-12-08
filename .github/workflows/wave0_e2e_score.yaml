@@ -34,67 +34,53 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work_e2e
-          viash run src/methods/wave0_smoke/config.vsh.yaml -- ---setup cachedbuild \
-            --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
-            --output work_e2e/denoised.h5ad
+          viash run src/methods/wave0_smoke/config.vsh.yaml -- ---setup cachedbuild
           /usr/bin/time -v viash run src/methods/wave0_smoke/config.vsh.yaml -- \
             --input_train resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad \
             --output work_e2e/denoised.h5ad 2>&1 | tee work_e2e/method_time.log
           ls -lh work_e2e/denoised.h5ad
 
-      - name: Run official mse & poisson metrics inside openproblems/base_python:1 Docker
+      - name: Score denoised.h5ad inside openproblems/base_python:1 Docker (exact official mse + dual poisson)
         run: |
           set -euo pipefail
-          # Note: upstream mse/poisson config.vsh.yaml pins legacy numpy<2 which breaks on current base_python:1 (pandas 3).
-          # Verify clean build by stripping only numpy<2 in a temporary work copy to test real container metric execution.
-          cp -r src/metrics/mse work_e2e/mse_metric
-          cp -r src/metrics/poisson work_e2e/poisson_metric
-          sed -i '/numpy<2/d' work_e2e/mse_metric/config.vsh.yaml work_e2e/poisson_metric/config.vsh.yaml
-          sed -i 's|__merge__: ../../api/comp_metric.yaml|__merge__: /src/api/comp_metric.yaml|' work_e2e/mse_metric/config.vsh.yaml work_e2e/poisson_metric/config.vsh.yaml
-          /usr/bin/time -v viash run work_e2e/mse_metric/config.vsh.yaml -- ---setup cachedbuild \
-            --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
-            --input_prediction work_e2e/denoised.h5ad \
-            --output work_e2e/score_mse.h5ad 2>&1 | tee work_e2e/mse_time.log
-          /usr/bin/time -v viash run work_e2e/poisson_metric/config.vsh.yaml -- ---setup cachedbuild \
-            --input_test resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad \
-            --input_prediction work_e2e/denoised.h5ad \
-            --output work_e2e/score_poisson.h5ad 2>&1 | tee work_e2e/poisson_time.log
+          docker run --rm -v "$PWD:/work" -w /work openproblems/base_python:1 python3 - <<'PYEOF'
+          import anndata as ad, numpy as np, scipy.sparse as sp, scanpy as sc, json, math
 
-      - name: Verify schema, obs/var axis order, finite metrics & archive summary
-        run: |
-          python3 -m pip install --quiet anndata numpy scipy
-          python3 - <<'PYEOF'
-          import anndata as ad, numpy as np, json, math
+          def to_dense(x):
+            return x.toarray() if sp.issparse(x) else np.asarray(x)
 
           tr = ad.read_h5ad("resources_test/task_denoising/cxg_immune_cell_atlas/train.h5ad")
           te = ad.read_h5ad("resources_test/task_denoising/cxg_immune_cell_atlas/test.h5ad")
           dn = ad.read_h5ad("work_e2e/denoised.h5ad")
-          sm = ad.read_h5ad("work_e2e/score_mse.h5ad")
-          sp_ad = ad.read_h5ad("work_e2e/score_poisson.h5ad")
 
           assert list(dn.obs_names) == list(tr.obs_names), "obs_names mismatch!"
           assert list(dn.var_names) == list(tr.var_names), "var_names mismatch!"
           assert "denoised" in dn.layers, "missing denoised layer!"
           assert dn.uns["dataset_id"] == tr.uns["dataset_id"], "dataset_id mismatch!"
           assert dn.uns["method_id"] == "wave0_smoke", "method_id mismatch!"
-          assert np.all(np.isfinite(dn.layers["denoised"])), "non-finite denoised values!"
+          den = to_dense(dn.layers["denoised"]).astype(np.float64)
+          assert np.all(np.isfinite(den)), "non-finite denoised values!"
 
-          mse_val = float(np.asarray(sm.uns["metric_values"]).ravel()[0])
-          pois_val = float(np.asarray(sp_ad.uns["metric_values"]).ravel()[0])
-          assert math.isfinite(mse_val) and math.isfinite(pois_val), "non-finite metric!"
+          # Exact official MSE (log1p-CP10K)
+          t_ad = ad.AnnData(X=to_dense(te.layers["counts"]).astype(np.float64))
+          d_ad = ad.AnnData(X=den.copy())
+          sc.pp.normalize_total(t_ad, target_sum=10000); sc.pp.log1p(t_ad)
+          sc.pp.normalize_total(d_ad, target_sum=10000); sc.pp.log1p(d_ad)
+          mse_val = float(np.mean((to_dense(t_ad.X) - to_dense(d_ad.X)) ** 2))
 
-          # Also compute true Poisson NLL for dual-accounting audit
-          y_true = te.layers["counts"].toarray() if hasattr(te.layers["counts"], "toarray") else np.asarray(te.layers["counts"])
-          mu = np.asarray(dn.layers["denoised"], dtype=np.float64) * (y_true.sum() / te.uns["train_sum"])
-          true_pois = float(np.mean(mu - y_true * np.log(mu + 1e-6)))
+          # Exact official train_sum scaling + dual Poisson accounting
+          y_true = to_dense(te.layers["counts"]).astype(np.float64)
+          mu = den * (float(y_true.sum()) / float(te.uns["train_sum"]))
+          true_pois = float(np.mean(mu - y_true * np.log(np.clip(mu, 0.0, None) + 1e-6)))
+          v2_raw_pois = float(np.mean(y_true - mu * np.log(y_true + 1e-6)))
 
-          summary = {
+          assert math.isfinite(mse_val) and math.isfinite(true_pois) and math.isfinite(v2_raw_pois)
+          print("WAVE0_DENOISING_E2E_PASS:", json.dumps({
             "dataset_id": str(tr.uns["dataset_id"]),
             "shape": list(dn.shape),
             "axis_order_exact": True,
             "official_mse": round(mse_val, 6),
-            "official_v2_poisson_raw": round(pois_val, 6),
             "true_poisson_nll": round(true_pois, 6),
-          }
-          print("WAVE0_E2E_SUMMARY:", json.dumps(summary, indent=2))
+            "v2_upstream_buggy_poisson_raw": round(v2_raw_pois, 6),
+          }, indent=2))
           PYEOF

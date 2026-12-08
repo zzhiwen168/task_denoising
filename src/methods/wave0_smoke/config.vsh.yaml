@@ -6,6 +6,14 @@ description: |
   Minimal self-contained Wave-0 end-to-end CI verification component for validating
   Viash Docker container builds, AnnData schema compliance, axis order preservation,
   and official metric scoring without external credentials.
+references:
+  bibtex: |
+    @misc{wave0_smoke_2026,
+      title = {Wave0 Smoke Shrinkage Denoising Component},
+      author = {Zhang, Zhiwen},
+      year = {2026},
+      howpublished = {\url{https://github.com/zzhiwen168/task_denoising}}
+    }
 links:
   documentation: https://github.com/zzhiwen168/task_denoising
   repository: https://github.com/zzhiwen168/task_denoising
